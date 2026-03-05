@@ -2,7 +2,7 @@
 name: wechat-ai-publisher
 description: 自动采集 AI 热门内容，撰写公众号文章，生成配图并发布到微信公众号草稿箱。当用户说"发布AI热点"、"写公众号文章"、"采集AI内容"、"publish AI news"时触发。
 homepage: https://github.com/bbwdadfg/wechat-ai-publisher
-metadata: {"openclaw":{"emoji":"📰","requires":{"bins":["bash","curl","jq"]}}}
+metadata: {"openclaw":{"emoji":"📰","requires":{"bins":["bash","curl","jq","uv"],"env":["GEMINI_API_KEY"]}}}
 ---
 
 # 微信公众号 AI 热点自动发布工具
@@ -36,8 +36,9 @@ metadata: {"openclaw":{"emoji":"📰","requires":{"bins":["bash","curl","jq"]}}}
 
 ### 图片生成 API
 
-- **模型**: `google/nano-banana-pro`（通过 Replicate）
-- **脚本**: `~/.codex/skills/article-illustrator/scripts/generate_image.py`（也可能是 `~/.claude/skills/...` 或 `~/.gemini/skills/...`，以你的工具为准）
+- **模型**: Gemini 3 Pro Image (Nano Banana Pro)
+- **API Key**: `GEMINI_API_KEY`（通过环境变量配置）
+- **脚本**: OpenClaw 内置的 nano-banana-pro skill
 
 > 配置方法见 `README.md`（本仓库已移除所有硬编码密钥/Token/本地路径）。
 

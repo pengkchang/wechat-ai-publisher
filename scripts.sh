@@ -63,58 +63,56 @@ publish_draft() {
         -d "{\"media_id\": \"${media_id}\"}"
 }
 
-# ============ Replicate 图片生成 ============
+# ============ Nano Banana Pro 图片生成 ============
 
-# 生成图片（Nano Banana Pro）
+# 生成图片（使用 OpenClaw 的 nano-banana-pro skill）
 # 用法: generate_image <prompt> [aspect_ratio]
 # aspect_ratio: "1:1", "16:9", "9:16", "4:3", "3:4"
 generate_image() {
-    require_cmd curl || return 1
-    require_cmd jq || return 1
-    require_env REPLICATE_API_KEY || return 1
+    require_cmd uv || return 1
+    require_env GEMINI_API_KEY || return 1
     local prompt=$1
     local aspect_ratio=${2:-"16:9"}
-
-    local body
-    body=$(jq -n \
-        --arg prompt "$prompt" \
-        --arg aspect_ratio "$aspect_ratio" \
-        '{input: {prompt: $prompt, aspect_ratio: $aspect_ratio}}')
-
-    # 创建预测
-    local response=$(curl -s -X POST "https://api.replicate.com/v1/models/google/nano-banana-pro/predictions" \
-        -H "Authorization: Bearer ${REPLICATE_API_KEY}" \
-        -H "Content-Type: application/json" \
-        -H "Prefer: wait" \
-        -d "$body")
-
-    echo "$response"
-}
-
-# 等待并获取图片 URL
-# 用法: wait_for_image <prediction_id>
-wait_for_image() {
-    require_cmd curl || return 1
-    require_cmd jq || return 1
-    require_env REPLICATE_API_KEY || return 1
-    local prediction_id=$1
-    local status="starting"
-    local output=""
-
-    while [[ "$status" != "succeeded" && "$status" != "failed" ]]; do
-        sleep 2
-        local response=$(curl -s "https://api.replicate.com/v1/predictions/${prediction_id}" \
-            -H "Authorization: Bearer ${REPLICATE_API_KEY}")
-        status=$(echo "$response" | jq -r '.status')
-        output=$(echo "$response" | jq -r '.output[0] // .output // empty')
-    done
-
-    if [[ "$status" == "succeeded" ]]; then
-        echo "$output"
-    else
-        echo "ERROR: Image generation failed"
+    local timestamp=$(date +%Y-%m-%d-%H-%M-%S)
+    local output_file="/tmp/wechat_gen_${timestamp}.png"
+    
+    # 根据 aspect_ratio 选择分辨率
+    local resolution="1K"
+    case "$aspect_ratio" in
+        "16:9"|"9:16") resolution="2K" ;;
+        "4:3"|"3:4") resolution="1K" ;;
+        *) resolution="1K" ;;
+    esac
+    
+    # 调用 nano-banana-pro 脚本
+    local script_path="$HOME/.npm-global/lib/node_modules/openclaw/skills/nano-banana-pro/scripts/generate_image.py"
+    
+    if [[ ! -f "$script_path" ]]; then
+        echo "ERROR: nano-banana-pro script not found at $script_path" >&2
         return 1
     fi
+    
+    echo "正在生成图片: $prompt (${resolution}, ${aspect_ratio})" >&2
+    
+    # 运行脚本并捕获输出
+    local output
+    output=$(uv run "$script_path" --prompt "$prompt" --filename "$output_file" --resolution "$resolution" 2>&1)
+    local exit_code=$?
+    
+    if [[ $exit_code -eq 0 ]] && [[ -f "$output_file" ]]; then
+        echo "$output_file"
+        return 0
+    else
+        echo "ERROR: Image generation failed" >&2
+        echo "$output" >&2
+        return 1
+    fi
+}
+
+# wait_for_image 函数不再需要（nano-banana-pro 是同步的）
+# 保留空函数以兼容旧代码
+wait_for_image() {
+    echo "$1"
 }
 
 # 下载图片
@@ -131,45 +129,29 @@ download_image() {
 # 生成封面图文件（本地临时文件）
 # 用法: create_cover_file <prompt> <article_id>
 create_cover_file() {
-    require_cmd jq || return 1
     local prompt=$1
     local article_id=$2
-    local tmp_file="/tmp/wechat_cover_${article_id}.png"
 
     echo "正在生成封面图..."
-    local response=$(generate_image "${prompt}" "16:9")
-    local image_url=$(echo "$response" | jq -r '.output[0] // .output // empty')
-
-    if [[ -z "$image_url" || "$image_url" == "null" ]]; then
-        # 可能需要等待
-        local prediction_id=$(echo "$response" | jq -r '.id')
-        image_url=$(wait_for_image "$prediction_id")
-    fi
-
-    if [[ -n "$image_url" && "$image_url" != "ERROR"* ]]; then
-        echo "正在下载图片..."
-        if ! download_image "$image_url" "$tmp_file"; then
-            rm -f "$tmp_file"
-            echo "ERROR: failed to download image" >&2
-            return 1
+    local image_file
+    if ! image_file=$(generate_image "${prompt}" "16:9"); then
+        if [[ -n "${DEFAULT_COVER_URL:-}" ]]; then
+            echo "封面图生成失败，使用 DEFAULT_COVER_URL 下载兜底封面..."
+            local tmp_file="/tmp/wechat_cover_${article_id}.png"
+            if ! download_image "$DEFAULT_COVER_URL" "$tmp_file"; then
+                rm -f "$tmp_file"
+                echo "ERROR: failed to download DEFAULT_COVER_URL" >&2
+                return 1
+            fi
+            echo "$tmp_file"
+            return 0
         fi
-        echo "$tmp_file"
-        return 0
+        echo "ERROR: Failed to generate cover and no DEFAULT_COVER_URL provided" >&2
+        return 1
     fi
 
-    if [[ -n "${DEFAULT_COVER_URL:-}" ]]; then
-        echo "封面图生成失败，使用 DEFAULT_COVER_URL 下载兜底封面..."
-        if ! download_image "$DEFAULT_COVER_URL" "$tmp_file"; then
-            rm -f "$tmp_file"
-            echo "ERROR: failed to download DEFAULT_COVER_URL" >&2
-            return 1
-        fi
-        echo "$tmp_file"
-        return 0
-    fi
-
-    echo "ERROR: Failed to generate cover and no DEFAULT_COVER_URL provided" >&2
-    return 1
+    echo "$image_file"
+    return 0
 }
 
 # 完整发布流程

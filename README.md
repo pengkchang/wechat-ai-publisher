@@ -26,7 +26,7 @@ cp .env.example .env
 2) 在 `.env` 填入以下变量：
 
 - `WECHAT_APPID` / `WECHAT_SECRET`：公众号后台获取（用于换取 `access_token`）。
-- `REPLICATE_API_KEY`：用于生成配图（Replicate）。
+- `GEMINI_API_KEY`：用于生成配图（Gemini API for nano-banana-pro）。
 - `WECHAT_AUTHOR`（可选）：文章作者字段（默认：`田威 AI`）。
 - `DEFAULT_COVER_URL`（可选）：图片生成失败时的兜底封面 URL。
 
@@ -42,7 +42,7 @@ set +a
 
 辅助脚本 `scripts.sh` 需要以下命令可用：
 
-- `bash`, `curl`, `jq`
+- `bash`, `curl`, `jq`, `uv`
 
 Skill 运行环境（采集内容）依赖你已配置好对应工具/API：
 
