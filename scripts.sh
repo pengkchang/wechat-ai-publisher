@@ -56,11 +56,14 @@ create_draft() {
 # 用法: publish_draft <token> <media_id>
 publish_draft() {
     require_cmd curl || return 1
+    require_cmd jq || return 1
     local token=$1
     local media_id=$2
+    local payload
+    payload=$(jq -nc --arg mid "$media_id" '{"media_id": $mid}')
     curl -s -X POST "https://api.weixin.qq.com/cgi-bin/freepublish/submit?access_token=${token}" \
         -H "Content-Type: application/json" \
-        -d "{\"media_id\": \"${media_id}\"}"
+        -d "$payload"
 }
 
 # ============ Nano Banana Pro 图片生成 ============
@@ -74,7 +77,8 @@ generate_image() {
     local prompt=$1
     local aspect_ratio=${2:-"16:9"}
     local timestamp=$(date +%Y-%m-%d-%H-%M-%S)
-    local output_file="/tmp/wechat_gen_${timestamp}.png"
+    local output_file
+    output_file=$(mktemp "/tmp/wechat_gen_${timestamp}_XXXXXX.png")
     
     # 根据 aspect_ratio 选择分辨率
     local resolution="1K"
@@ -115,13 +119,47 @@ wait_for_image() {
     echo "$1"
 }
 
+# 校验 URL 是否安全（防 SSRF）：仅允许 http/https，禁止 localhost/私有 IP
+_validate_url() {
+    local url=$1
+    local scheme host
+    scheme=$(echo "$url" | sed -E 's|^([a-zA-Z]+)://.*|\1|')
+    if [[ "$scheme" != "http" && "$scheme" != "https" ]]; then
+        echo "ERROR: URL must use http or https scheme" >&2
+        return 1
+    fi
+    host=$(echo "$url" | sed -E 's|^[a-zA-Z]+://([^/:]+).*|\1|')
+    if [[ -z "$host" ]]; then
+        echo "ERROR: could not parse hostname from URL" >&2
+        return 1
+    fi
+    # Block obvious private/loopback patterns
+    if [[ "$host" == "localhost" || "$host" == 127.* || "$host" == 0.* \
+          || "$host" == 10.* || "$host" == 192.168.* \
+          || "$host" == 169.254.* || "$host" == "::1" ]]; then
+        echo "ERROR: blocked private/loopback host: $host" >&2
+        return 1
+    fi
+    # Check 172.16.0.0/12 range
+    if [[ "$host" == 172.* ]]; then
+        local second_octet
+        second_octet=$(echo "$host" | cut -d. -f2)
+        if [[ "$second_octet" -ge 16 && "$second_octet" -le 31 ]] 2>/dev/null; then
+            echo "ERROR: blocked private host: $host" >&2
+            return 1
+        fi
+    fi
+    return 0
+}
+
 # 下载图片
 # 用法: download_image <url> <output_path>
 download_image() {
     require_cmd curl || return 1
     local url=$1
     local output_path=$2
-    curl -fsSL -o "${output_path}" "${url}"
+    _validate_url "$url" || return 1
+    curl -fsSL --connect-timeout 15 --max-time 60 -o "${output_path}" "${url}"
 }
 
 # ============ 完整流程 ============
@@ -137,7 +175,8 @@ create_cover_file() {
     if ! image_file=$(generate_image "${prompt}" "16:9"); then
         if [[ -n "${DEFAULT_COVER_URL:-}" ]]; then
             echo "封面图生成失败，使用 DEFAULT_COVER_URL 下载兜底封面..."
-            local tmp_file="/tmp/wechat_cover_${article_id}.png"
+            local tmp_file
+            tmp_file=$(mktemp "/tmp/wechat_cover_${article_id}_XXXXXX.png")
             if ! download_image "$DEFAULT_COVER_URL" "$tmp_file"; then
                 rm -f "$tmp_file"
                 echo "ERROR: failed to download DEFAULT_COVER_URL" >&2
