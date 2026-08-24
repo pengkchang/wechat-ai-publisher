@@ -7,14 +7,28 @@ metadata: {"openclaw":{"emoji":"📰","requires":{"bins":["bash","curl","jq","uv
 
 # 微信公众号 AI 热点自动发布工具
 
+## 支持的文章类型
+
+| 类型 | 触发信号 | 步骤差异 |
+|------|----------|----------|
+| AI 热点资讯 | "发布AI热点"、"采集AI内容" | 需要 Step 2 搜索采集 |
+| 行业思考/技术分析 | "写一篇思考文章"、"发表到公众号" | 跳过 Step 2，直接由 AI 撰写 |
+| 指定素材写作 | 用户提供原始资料或背景 | 跳过 Step 2，基于用户提供内容写作 |
+
+行业思考文章（技术分析型）写作要点：
+- 结构：问题引入 → 现状分析 → 解决框架 → 落地挑战 → 合规/标准 → 结语
+- 风格：准确克制，有具体案例、标准名称、技术细节，避免泛泛而谈
+- 表格：复杂对比用 HTML table 呈现，比列表更清晰
+- 引用块：用于强调核心原则或金句
+
 ## 完整链路
 
 ```
 1. 询问用户配置（主题、风格、配图数量）
        ↓
-2. Exa/Tavily 搜索采集 AI 热点资料
+2. [可选] Exa/Tavily 搜索采集素材（热点资讯类需要，思考文章类可跳过）
        ↓
-3. 撰写文章（Markdown 格式）
+3. 撰写文章（Markdown 格式，标注配图位置）
        ↓
 4. 调用 nanobanana API 生成配图
        ↓
@@ -24,6 +38,130 @@ metadata: {"openclaw":{"emoji":"📰","requires":{"bins":["bash","curl","jq","uv
        ↓
 7. 提示用户去微信公众号后台检查文章
 ```
+
+---
+
+## 本机安装（Hermes 环境）
+
+> 详细安装记录见 `references/install-notes.md`。nano-banana-pro shim 脚本见 `scripts/nano-banana-pro-shim.py`（无 OpenClaw 时部署到对应路径即可）。
+
+### 已安装路径
+- **Skill 目录**：`$HOME/.hermes/profiles/lingwen/skills/wechat-ai-publisher/`
+- **nano-banana-pro 脚本**：`$HOME/.npm-global/lib/node_modules/openclaw/skills/nano-banana-pro/scripts/generate_image.py`
+- **uv**：`$HOME/.local/bin/uv`（scripts.sh 已自动加入 PATH）
+- **配置文件**：`$HOME/.hermes/profiles/lingwen/skills/wechat-ai-publisher/.env`
+
+### 首次使用前必须填写 .env
+```bash
+# 编辑配置文件
+nano $HOME/.hermes/profiles/lingwen/skills/wechat-ai-publisher/.env
+```
+填入：`WECHAT_APPID`、`WECHAT_SECRET`、`GEMINI_API_KEY`、`WECHAT_AUTHOR`（可选）
+
+### 脚本执行模式选择（重要）
+
+**正确模式：写独立 `.py` 文件 + `terminal()` 调用，而非 execute_code 或 heredoc。**
+
+原因：
+- `.env` 变量需要 `set -a; source .env; set +a` 在 shell 层注入，`execute_code` 是纯 Python 沙箱，无法 source bash 文件
+- 长文章 HTML 生成脚本里常有中文弯引号，写进 heredoc 或 `execute_code` 的字符串字面量里极易触发 SyntaxError
+- 独立文件可以用 lint 工具提前检查，heredoc 不能
+
+**正确调用模式**：
+```python
+# 1. 用 write_file 把脚本写到 /tmp/
+# 2. 用 terminal() 调用，先 source .env
+terminal("""
+export HOME="$HOME"
+cd $HOME/.hermes/profiles/lingwen/skills/wechat-ai-publisher
+set -a; source .env; set +a
+python3 /tmp/my_script.py
+""")
+```
+
+**禁止模式**：
+```python
+# ❌ execute_code 里调用微信 API（拿不到 .env 变量）
+# ❌ 在 heredoc 里写含中文弯引号的长 HTML 生成脚本
+# ❌ 脚本内 from dotenv import load_dotenv（系统 Python 没有此包）
+```
+
+### Python f-string 中文引号陷阱（高频）
+
+文章正文里经常出现中文弯引号（`"…"` 或 `'…'`），如果这些文字被直接写进 Python f-string 里的 `p()`、`h2()`、`quote()` 函数调用中，Python 解析器会把弯引号当作字符串定界符，触发 `SyntaxError: f-string: invalid syntax`。
+
+**触发场景不限于正文弯引号**，以下任何一种情况都会炸：
+- 弯引号嵌套：`h3("从\"管理OS\"转变为\"管理服务\"")`
+- 反斜线转义：`code("mysql -h ...\ntelnet ...")` ——f-string 内不能有 `\n` 字面量
+- 节标题带引号：`h2("⚠️ 从"管理OS"到"管理服务"")`
+
+**根本解法：HTML 构建不用 f-string，用字符串拼接**
+
+这是经过实战验证的稳健模式。把所有 HTML 片段用 `parts.append()` 拼进列表，最后 `"\n".join(parts)`，彻底消除 f-string 风险：
+
+```python
+# ✅ 推荐：字符串拼接模式
+parts = []
+parts.append('<section style="...">')
+parts.append(p("内容段落，可含任意引号和转义字符"))
+parts.append(h2("⚠️ 从\"管理OS\"转变为\"管理服务\""))  # ✓ 普通字符串，\转义有效
+cmd = "mysql -h <RDS地址> -u <user> -P 3306 -p\ntelnet <RDS地址> 3306"
+parts.append(code(cmd))  # ✓ 变量先赋值，再传入
+parts.append('</section>')
+html = "\n".join(parts)
+```
+
+```python
+# ❌ 禁止：f-string 包裹所有 HTML
+html = f"""
+<section>
+{h3("从\"管理OS\"转变为\"管理服务\"")}   # ❌ 会报 SyntaxError
+{code("mysql ...\ntelnet ...")}            # ❌ \n 在 f-string 里非法
+</section>
+"""
+```
+
+**如果必须用 f-string 的旧代码**，仍可用三选一方案：
+1. **删掉引号**：`h2("一、三个世界的冲突")` ← 去掉正文里的弯引号
+2. **用书名号/角括号替代**：`"边界"` → `边界`
+3. **提前赋变量**：`text = '…含"引号"…'; f"{p(text)}"` ← 变量赋值在 f-string 之外
+
+### 关键安装陷阱
+- **Hermes 环境的 `$HOME` ≠ 系统 `$HOME`**：在 Hermes terminal 里 `$HOME` 是 `$HOME/.hermes/profiles/lingwen/home`，而非 `$HOME`。git clone、mkdir 等命令若用 `~` 路径会落到错误位置。始终用绝对路径 `$HOME/...` 操作系统级文件。
+- **uv 不在系统 PATH**：uv 安装到 `~/.local/bin`，系统 PATH 里没有。scripts.sh 已在开头加了 `export PATH="$HOME/.local/bin:$PATH"` 解决此问题。
+- **Imagen 4 模型名**：正确模型名为 `imagen-4.0-generate-001`（旧版 `imagen-3.0-generate-002` 已下线，会返回 404）。
+- **safety_filter_level**：Imagen 4 只支持 `BLOCK_LOW_AND_ABOVE`，其他值返回 400 INVALID_ARGUMENT。
+- **图片文字只用英文/数字**：Imagen 4 无法可靠渲染 CJK 字符，生成结果为乱码或日文假名，无论 prompt 怎么写都无法修复。图片中若需标注，一律只用英文和数字。纯视觉图（无文字）是最安全的选择。
+- **generate_image.py 参数**（2026-06 验证）：脚本只接受 `--prompt`、`--filename`、`--resolution {1K,2K}`、`--aspect-ratio`，不支持 `--output`、`--model`、`--safety-filter-level`。用 `--filename` 指定输出路径，用 `--help` 确认最新参数列表。
+- **Imagen logo/图标生成陷阱**：Imagen 生成 logo 时，prompt 过长或元素叠加太多（鸟+电路+海浪+文字+背景+风格）容易生成偏差极大的图片（纯文字、人像照、风景照等），与预期完全无关。正确策略：**精简 prompt、每个视觉层单独用简短词描述**，例如 `glowing neon blue eagle with spread wings flying over digital ocean, dark navy background, circuit board pattern on wings, holographic grid waves below, SeaGaruda text at bottom`。生成后必须用 vision_analyze 验证效果，效果偏差时换更短更聚焦的 prompt 重试，不要在原 prompt 上叠加修正词。
+- **Imagen 生成图里的文字无法精确控制位置和颜色**：当需要在图片上叠加指定颜色/字体的文字（如纯白 brand name）时，**不要依赖 Imagen prompt 来控制文字**——生成结果中文字颜色、位置、重复性都不可控。正确做法：用 PIL 后期叠字：(1) 用 numpy 扫描原图找到文字亮度区域，(2) 用与周围背景相同的颜色 `draw.rectangle()` 精准覆盖，(3) 再用 `draw.text()` 写指定颜色的文字。关键：取背景色时用 `arr[y, x].tolist()` 采样周围像素，不要硬编码颜色值。
+- **GitHub 大文件上传用 Python urllib，不用 gh CLI**：`gh api --field content=...` 对大文件（>几十KB）会报"参数列表过长"。正确做法：用 Python `urllib.request` + `subprocess` 调 `gh auth token` 获取 token，直接 PUT 到 GitHub REST API。见本 session upload_logo.py 脚本模式。
+- **GitHub Social Preview 无法通过 API 设置**：GitHub 没有开放 social preview 图片的 REST API，只能在 `github.com/<owner>/<repo>/settings` 网页手动上传。生成好图片后发给用户，告知路径即可。
+- **微信 IP 白名单**：微信公众平台支持多个 IP，每行一个。本机出口 IP 可通过 API 调用失败的 errcode 40164 报错信息中读取。
+- **Imagen 模型名**：可用模型为 `imagen-4.0-generate-001`（非 `imagen-3.0-generate-002`）。通过 `client.models.list()` 查询最新可用列表。
+- **safety_filter_level**：Imagen4 只支持 `BLOCK_LOW_AND_ABOVE`，不支持 `BLOCK_ONLY_HIGH`，否则报 400 INVALID_ARGUMENT。
+- **图片文字只用英文/数字**：Imagen 4 无法可靠渲染 CJK 字符（中文/日文/韩文），结果为乱码或假名，与 prompt 写法无关。图片标注一律用英文和数字，或完全不要文字。
+- **nano-banana-pro 脚本参数**：该脚本只接受 `--prompt`、`--filename`、`--resolution`、`--aspect-ratio` 四个参数。**不支持** `--output`、`--model`、`--safety-filter-level`。传入不支持的参数会报 `unrecognized arguments` 错误导致图片全部生成失败。正确调用：
+  ```bash
+  uv run generate_image.py --prompt "..." --aspect-ratio 16:9 --filename /tmp/out.png
+  ```
+- **微信 API IP 白名单**：本机出口 IP 为 `187.92.78.179`，需在公众平台「基本配置 → IP白名单」添加后才能调用 token 接口。
+- **调用 scripts.sh 时必须显式设置 `export HOME="$HOME"`**：scripts.sh 里的 `$HOME` 用于定位 nano-banana-pro 脚本路径，若 HOME 是 Hermes 虚拟路径则找不到脚本。在 terminal() 调用里始终先 `export HOME="$HOME"`。
+- **generate_image.py 不支持并行 `&` 调用**：Hermes terminal() 不允许 `&` backgrounding，多张配图必须顺序调用，每次单独 uv run，等上一张完成再生成下一张。
+- **`from dotenv import load_dotenv` 在系统 Python 里不可用**：系统 Python 没有安装 `python-dotenv` 包。正确做法是在 shell 层 `set -a; source .env; set +a`，再调用 `python3 script.py`，让环境变量通过进程继承传入脚本。脚本内直接 `os.environ["WECHAT_APPID"]` 读取即可，无需任何 load_dotenv 调用。
+- **f-string 内禁止 `\n` 字面量**：`code("line1\nline2")` 在 f-string 外调用没问题，但 `f"{code('line1\nline2')}"` 会报 `SyntaxError: f-string expression part cannot include a backslash`。解决：提前赋变量 `cmd = "line1\nline2"` 再传入，或直接用字符串拼接模式替代 f-string（推荐）。
+- **微信 API 脚本应写为独立 `.py` 文件**：见上方"脚本执行模式选择"章节。核心原因：避免中文弯引号 SyntaxError + 支持 shell 层 .env 注入。
+- **绝对不要把 FeaturedPosts.vue 的语言路由合并成统一走 /posts.json**：中文模式（`isZh=true`）必须走 `/api/wechat-rss`，英文模式走 `/posts.json`。这是设计意图，不是 bug。如果中文模式区块消失，应排查 `/api/wechat-rss` 接口本身，而不是把路由合并。
+- **blog-index 的生产分支是 `herbert`，不是 `main`**：`herbert` 是 default branch，Vercel 自动绑定它。sync-posts workflow 必须 `ref: herbert` + `git push origin herbert`。推到 `main` 对线上完全无效。
+- **draft/add 字段实测上限（实测值，比文档更严）**：`title` ≤ 63字节（21汉字）；`author` ≤ 6字节（2汉字），中文超3字就报 45110，推荐用 ASCII（如 `Herbert`）；`digest` ≤ 约48字节（16汉字），超过报 45003。错误码 45003 的 hint 里"title size"是误导性文字，实际可能是 digest 超限。调试时用二分法逐字段排查，不要相信 hint 字段名。详见 `references/wechat-draft-api-limits.md`。
+- **多次快速测试会触发 API 频率限制，返回伪错误码**：同一分钟内多次拿 token + 多次发草稿测试，后续请求会返回与实际原因不符的错误。解决：复用 token（有效期2小时），测试间隔 ≥ 5秒。
+- **thumb_media_id 为空时不要传空字符串**：草稿 API 收到空 `thumb_media_id` 会返回 errcode 40007。封面图上传失败时，用 `**({"thumb_media_id": tid} if tid else {})` 条件展开，跳过该字段而不是传空字符串。
+
+### 微信 API 前置条件：IP 白名单
+**必须在首次使用前完成**：微信公众号 API 调用会校验来源 IP。
+- 本机出口 IP：`187.92.78.179`（可能变化，每次部署前确认）
+- 操作路径：[mp.weixin.qq.com](https://mp.weixin.qq.com) → 设置与开发 → 基本配置 → IP白名单 → 添加
+- 错误码 `40164` = IP 不在白名单，需要添加后重试
 
 ---
 
@@ -46,16 +184,14 @@ metadata: {"openclaw":{"emoji":"📰","requires":{"bins":["bash","curl","jq","uv
 
 ## 图片配字语言规则
 
-**重要**：根据文章语言决定图片中的文字语言！
+**重要**：图片中的文字一律只用英文和数字，无论文章是什么语言。
 
-| 文章语言 | 图片 Prompt 语言 | 示例 |
-|----------|------------------|------|
-| 中文文章 | 中文配字 | "流程图展示：搜索新闻 → 撰写文章 → 生成配图 → 发布，中文标注" |
-| 英文文章 | 英文配字 | "Flowchart: Search → Write → Generate → Publish, English labels" |
+Imagen 4 无法可靠渲染 CJK 字符（中文/日文/韩文），生成结果为乱码或日文假名，无法修复，与 prompt 写法无关。
 
 **Prompt 编写规则**：
-- 中文文章：在 prompt 末尾加 `，中文标注，简体中文文字`
-- 英文文章：在 prompt 末尾加 `, English text labels`
+- 任何语言的文章：图片 prompt 中若需要文字标注，只用英文和数字
+- 示例：`"Flowchart: OT → DMZ → AMI → IT, English labels only"`
+- 禁止在 prompt 中出现"中文标注"、"简体中文"、"Chinese text"等要求
 
 ---
 
@@ -308,7 +444,42 @@ full_content = mcp__tavily__tavily-extract(
 
 ---
 
-### Step 4: 调用 nanobanana 生成配图
+### Step 3.5（必须）: vision_analyze 验证封面图质量
+
+**封面图生成后，发布前必须用 `vision_analyze` 检查效果。** 不要盲目上传。
+
+检查要点（让 vision_analyze 回答）：
+- 图片主题是否与文章议题匹配？（视觉锚点）
+- 是否有足够的视觉冲击力，在手机小屏幕上 3 秒抓眼？
+- 深色背景 + 高对比主体 > 浅色平铺风格（公众号封面竞争激烈）
+- 有无 CJK 乱码或明显的 Imagen 渲染失败迹象
+
+**如果 vision_analyze 判断「不太适合」，立即重新生成，换更聚焦的 prompt，不要上传劣质封面。**
+
+本session经验：第一版封面（公司组织图 vs 金字塔对比图）被 vision_analyze 判定为「PPT 培训素材风格，缺乏视觉冲击力，主题映射需要读者自行脑补」。重新生成「数字大脑 + 工程师连接」风格后通过，效果显著更好。
+
+### Step 4（可选）: 使用用户提供的真实照片替代 AI 生成配图
+
+如果用户提供了真实照片（截图、手机拍摄等），优先使用真实照片。处理流程：
+
+1. **裁剪比例**：封面图裁成 16:9，正文配图裁成 4:3，使用 PIL 的中心裁剪：
+   ```python
+   from PIL import Image
+   def crop_center(img_path, out_path, ratio_w, ratio_h):
+       img = Image.open(img_path)
+       w, h = img.size
+       target_h = int(w * ratio_h / ratio_w)
+       if target_h > h:
+           target_h = h; target_w = int(h * ratio_w / ratio_h)
+       else:
+           target_w = w
+       left = (w - target_w) // 2; top = (h - target_h) // 2
+       img.crop((left, top, left+target_w, top+target_h)).save(out_path)
+   ```
+2. **社交媒体截图去UI**：微博/微信截图需先裁掉 UI 边框（顶部约13%、底部约20%、右侧约16%），再做比例裁剪。
+3. 裁剪后按正常流程上传微信素材接口。
+
+### Step 4（备用）: 调用 nanobanana 生成配图
 
 **设计思路**：
 - **为什么用 nanobanana？** Google 的 Imagen 3 模型，生成质量高，支持中文
@@ -316,21 +487,22 @@ full_content = mcp__tavily__tavily-extract(
 - **为什么配图用 4:3？** 文章内图片的标准比例，阅读体验好
 - **为什么要中文配字？** 中文文章配中文图，视觉一致性更好
 
-**必须使用 article-illustrator 的脚本**（通过环境变量配置 API Key）：
+**使用 scripts.sh 里的 generate_image 函数**（通过 nano-banana-pro 脚本调用 Gemini Imagen3）：
 
 ```bash
+# 加载脚本（会自动设置 PATH 和读取 .env）
+cd ~/.hermes/profiles/lingwen/skills/wechat-ai-publisher
+set -a; source .env; set +a
+source ./scripts.sh
+
 # 生成封面图（16:9，横版，适合列表展示）
-python3 ~/.codex/skills/article-illustrator/scripts/generate_image.py \
-  --prompt "封面图描述，中文标注" \
-  --output "/tmp/wechat_cover.png" \
-  --aspect-ratio "16:9"
+cover_file=$(generate_image "封面图描述，中文标注，简体中文文字" "16:9")
 
 # 生成配图（4:3，适合文章内嵌）
-python3 ~/.codex/skills/article-illustrator/scripts/generate_image.py \
-  --prompt "配图描述，中文标注" \
-  --output "/tmp/wechat_img1.png" \
-  --aspect-ratio "4:3"
+img1_file=$(generate_image "配图描述，中文标注，简体中文文字" "4:3")
 ```
+
+> **本机路径**：nano-banana-pro 脚本位于 `$HOME/.npm-global/lib/node_modules/openclaw/skills/nano-banana-pro/scripts/generate_image.py`，uv 位于 `$HOME/.local/bin/uv`。scripts.sh 已自动将 `$HOME/.local/bin` 加入 PATH。
 
 **Prompt 编写技巧**：
 ```
@@ -342,6 +514,12 @@ python3 ~/.codex/skills/article-illustrator/scripts/generate_image.py \
 - 配图1："开发者配置 API 的界面示意图，显示 AppID 输入框，深色主题 UI，中文标注"
 - 配图2："Python 代码编辑器截图风格，显示图片生成函数，VS Code 深色主题"
 - 配图3："微信公众号后台草稿箱界面，显示文章列表，绿色微信品牌色，中文标注"
+
+**Imagen API 已知陷阱**（2026-06 验证）：
+- **模型名**：使用 `imagen-4.0-generate-001`（`imagen-3.0-generate-002` 已下线，返回 404）
+- **safety_filter_level**：只接受 `"BLOCK_LOW_AND_ABOVE"`，其他值（如 `"BLOCK_ONLY_HIGH"`）返回 400
+- **503 UNAVAILABLE**：服务端偶发，等 5 秒重试即可，不是代码问题
+- **可用模型列表**（截至 2026-06）：`imagen-4.0-generate-001`、`imagen-4.0-ultra-generate-001`、`imagen-4.0-fast-generate-001`、`gemini-3-pro-image`、`gemini-3.1-flash-image`
 
 **常见问题**：
 - 图片没有中文？→ 确保 prompt 末尾加"，中文标注，简体中文文字"
@@ -513,11 +691,56 @@ result = response.json()
 
 ---
 
+## 参考资料
+
+- `references/imagen-api-notes.md` — Imagen API 可用模型列表、参数限制、中文乱码问题及解决方案
+- `references/architecture-evolution-pattern.md` — 传统单体→分布式→微服务三阶段演进路径，含各阶段核心内容、触发条件、工期要点（用于架构类文章写作）
+- `references/blog-index-infrastructure.md` — seagaruda 博客主页基础架构：blog-index 仓库分支规则、sync-posts workflow、前端语言路由逻辑、/api/wechat-rss serverless function、排障 SOP
+- `references/article-revision-workflow.md` — 修改已发布草稿的完整流程：session_search 还原原文、插入新节的位置原则、用户提供真实照片时的替换流程
+- `references/real-photo-crop-workflow.md` — 用户提供真实照片时的裁图工作流：vision-guided 迭代裁切、微博/抖音截图 UI 去除、各图位置的推荐比例
+- `references/wechat-draft-api-limits.md` — draft/add 接口各字段实测字节上限（title/author/digest）、错误码说明、调试策略、API 调用频率陷阱
+
+---
+
 ## 注意事项
 
 1. **图片语言**：中文文章用中文配字，英文文章用英文配字
 2. **图片域名**：公众号只能显示 mmbiz.qpic.cn 域名的图片
 3. **中文编码**：JSON 必须用 `ensure_ascii=False`
-4. **标题长度**：最多 64 字节（约 21 个中文字符）
-5. **access_token**：有效期 2 小时，每次需重新获取
+4. **标题长度**：≤ 63 字节（≤ 21个汉字）。超长标题只能在微信后台手动编辑，`draft/add` 和 `draft/update` 均受限。详见 `references/wechat-draft-api-limits.md`
+- **access_token**：有效期 2 小时，每次需重新获取。**图片上传和草稿发布之间若有较长操作（如生成多张图、反复修改脚本），token 极可能过期。发布草稿的脚本应始终自己重新获取 token，不要复用图片上传时拿到的 token。**
 6. **定时任务**：自动运行时不要提问，直接按参数/默认值执行
+
+## 数据引用质量规范（用户素材类文章）
+
+当文章依赖外部数据（保有量、事故数、行业统计等）时，**发布前必须做数据可信度审查**，否则会出现无来源数据混入正文、被用户当场质疑的情况。
+
+### 数据分级标准
+
+| 等级 | 标志 | 处理方式 |
+|------|------|---------|
+| ✅ 可信 | 官方机构发布、原文明确引用、国家标准 | 直接引用，可附来源 |
+| ⚠️ 存疑 | 行业白皮书、地方媒体报道、范围估算 | 软化措辞，用"据报道""报告显示" |
+| ❌ 无来源 | 子任务推断、无法追溯来源 | 删除，改用逻辑推导替代 |
+
+### 常见陷阱
+
+- **子任务搜索数据不等于已核实数据**：delegate_task 返回的数据可能是模型训练知识而非真实搜索结果，需判断是否有可验证的官方来源。
+- **具体数字比模糊表述风险更高**：例如"停车位缺口200万个"这类精确数字，若无官方文件支撑，不如改为"停车需求远超现有供给"。
+- **行业/城市现状要核实**：不要假设某个行业模式已大规模落地。本次会话教训：撰写时假设"共享电动车已在广深大规模运营"，被用户纠正——实际情况恰恰相反，广深政策禁止了共享投放，才导致私人电动车泛滥。事实与论点方向完全相反，属于严重错误。
+
+### 发布前数据审查清单
+
+```
+□ 每条引用数据是否有明确来源机构和时间？
+□ 来源是官方机构、权威报告，还是子任务推断？
+□ 有没有对城市现状、行业现状的假设需要核实？
+□ 存疑数据是否已软化措辞或删除？
+□ 计算推导数据是否标注为"测算值"？
+```
+7. **微信链接无法抓取**：browser 工具或 delegate_task 均无法抓取 mp.weixin.qq.com 文章内容（登录墙 + 反爬）。用户提供微信链接时，直接请用户粘贴原文，不要尝试抓取。
+8. **已发布草稿不要试图修改，直接重发**：微信草稿 API 没有可靠的「更新内容」接口。需要修改已发布草稿时，正确做法是：重新生成完整 HTML + 配图 → 调用 `draft/add` 发布新草稿，旧草稿由用户手动删除。
+9. **文章恢复模式**：用户要求修改之前发布的文章时，先用 `session_search` 找到原文所在会话，从摘要中还原完整结构，再从头重写全文 + 整合新内容。不要假设本地有缓存文件，直接重建比修补更可靠。
+10. **用户提供真实照片时优先使用**：如果用户发来真实拍摄的配图，优先用真实照片替换 AI 生成图片。真实场景照片的纪实感和说服力远强于 AI 生成图。上传流程不变（`/media/uploadimg` 接口）。
+
+详见 `references/data-verification-rules.md`

@@ -5,6 +5,9 @@
 # ============ 配置 ============
 # 通过环境变量提供（推荐：使用 .env + `set -a; source .env; set +a`）
 
+# 确保 uv 在 PATH 中
+export PATH="$HOME/.local/bin:$PATH"
+
 require_cmd() {
     command -v "$1" >/dev/null 2>&1 || {
         echo "ERROR: missing command: $1" >&2
